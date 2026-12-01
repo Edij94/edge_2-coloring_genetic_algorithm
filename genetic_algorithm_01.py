@@ -55,9 +55,13 @@ def genetic_algorithm_01(graph: nx.Graph, pop_size: int = 100, generations: int 
     # Choose the crossover function.
     match crossover:
         case 'uniform':
-            crossing = uniform_crossing
+            crossing = uniform_crossover
         case 'edge_cut':
             crossing = edge_cut_crossover
+        case 'random':
+            crossing = random_crossover
+        case 'biased':
+            crossing = biased_crossover
         case _:
             raise ValueError(f"Unknown crossover: {crossover!r}")
 
@@ -71,12 +75,20 @@ def genetic_algorithm_01(graph: nx.Graph, pop_size: int = 100, generations: int 
             np_grades = np.array(grades)
             np_ones = np.array(ones)
             np_zeroes = np.array(zeroes)
-            writer.writerow([np.max(np_colors),np.max(np_grades), np.mean(np_colors), np.mean(np_grades), np.mean(np_ones), np.mean(np_zeroes)])
+            writer.writerow(
+                [np.max(np_colors),
+                 np.max(np_grades),
+                 np.mean(np_colors),
+                 np.mean(np_grades),
+                 np.median(np_colors),
+                 np.median(np_grades),
+                 np.mean(np_ones),
+                 np.mean(np_zeroes)])
 
     # Pick the final winner and compare it with a reference value.
     best_genome = max(population, key=lambda genome: fitness(graph, edges, genome))
     best_fitness = list(fitness(graph, edges, best_genome))
-    best_fitness[1] = best_fitness[1]*5
+    best_fitness[1] = best_fitness[1]*best_fitness[0]*2
     matching = len(nx.max_weight_matching(graph, maxcardinality=True)) + 1
     print(f"Počet farieb: {best_fitness[0]}, Počet 'dobrych' mostov: {best_fitness[1]}, V porovnaní z matching {round(best_fitness[0] / matching, 2) * 100}%")
     return best_genome
@@ -106,8 +118,12 @@ def new_gen(graph, edges, population, n_elite, mutation_rate, crossing):
     elite = [genome for (_, genome) in ranked[:n_elite]]
 
     # Offspring fill the population; the elite survive unchanged.
-    new_population = crossing(graph, edges, population, n_elite, mutation_rate, cum_weights)
+    if crossing == random_crossover:
+        new_population = crossing(ranked[0][1], edges, population, 2*n_elite, mutation_rate, cum_weights)
+    else:
+        new_population = crossing(graph, edges, population, 2*n_elite, mutation_rate, cum_weights)
     new_population.extend(elite)
+    new_population.extend([generate_genome(len(edges)) for _ in range(n_elite)])
     return new_population, fitnesses, grades, ones, zeroes
 
 
@@ -115,7 +131,7 @@ def new_gen(graph, edges, population, n_elite, mutation_rate, crossing):
 # Crossover operators
 # ---------------------------------------------------------------------------
 
-def uniform_crossing(graph, edges, population, n_elite, mutation_rate, cum_weights):
+def uniform_crossover(graph, edges, population, n_elite, mutation_rate, cum_weights):
     """Uniform crossover: each gene comes from either parent with 50% chance."""
     offspring = []
     for _ in range(len(population) - n_elite):
@@ -123,6 +139,25 @@ def uniform_crossing(graph, edges, population, n_elite, mutation_rate, cum_weigh
         child = [parent1[i] if random() < 0.5 else parent2[i]
                  for i in range(len(parent1))]
         offspring.append(mutate(child, mutation_rate))
+    return offspring
+
+def random_crossover(best, edges, population, n_elite, mutation_rate, cum_weights):
+    offspring = []
+    parent = np.array(best)
+    p = np.count_nonzero(parent) / len(edges)
+    for _ in range(len(population)-n_elite):
+        child = [0 if random() < p else 1 for _ in range(len(edges))]
+        child = mutate(child, mutation_rate)
+        offspring.append(child)
+    return offspring
+
+def biased_crossover(graph, edges, population, n_elite, mutation_rate, cum_weights):
+    offspring = []
+    for _ in range(len(population) - n_elite):
+        parent1, parent2 = select_pair(cum_weights, population)
+        child = [parent1[i] if parent1[i] == parent2[i] else 1 for i in range(len(parent1))]
+        child = mutate(child, mutation_rate)
+        offspring.append(child)
     return offspring
 
 
@@ -202,9 +237,10 @@ def select_pair(cum_weights, population):
 
 
 def fitness(graph: nx.Graph, edges, genome: list[int]):
+    """Counts number of connected components of colors 0 and 1 + 1/5 * number of bridges, that can result in additional color"""
     zero_components, zero_bridges = dfs_components_bridges(graph,1, edges, genome)
     one_components, one_bridges = dfs_components_bridges(graph,0, edges, genome)
-    return (one_components + zero_components, 0.2*(zero_bridges + one_bridges))
+    return one_components + zero_components, (zero_bridges + one_bridges)/(2*(one_components + zero_components))
 
 def dfs_components_bridges(graph: nx.Graph, color, edges, genome: list[int]):
     adj = graph._adj
